@@ -785,6 +785,8 @@
     opacity: 1;
     transform: translateY(0);
     overflow-y: auto;
+    /* Show immediately for keyboard focus; keep the visual opening transitions. */
+    transition-property: max-height, padding, opacity, transform;
   }
   .site-header .nav-links > a {
     display: flex;
