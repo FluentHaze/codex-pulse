@@ -11,11 +11,12 @@ import {
 const locale = (document.documentElement.lang || 'en') as Locale;
 const t = translator(locale);
 const backdrop = document.querySelector<HTMLButtonElement>('[data-nav-backdrop]');
+const mobileNavigation = matchMedia('(max-width: 767px)');
 function syncNavigationSurface() {
   const open = !!document.querySelector(
     '.nav-links.is-open, .preference-trigger[aria-expanded="true"]',
   );
-  if (backdrop) backdrop.hidden = !open || !matchMedia('(max-width: 767px)').matches;
+  if (backdrop) backdrop.hidden = !open || !mobileNavigation.matches;
 }
 const preferenceMenus = document.querySelectorAll<HTMLElement>('.preference-menu');
 function closePreferences(restoreFocus = false) {
@@ -100,38 +101,54 @@ document.querySelectorAll<HTMLAnchorElement>('[data-language]').forEach((link) =
 );
 const nav = document.querySelector<HTMLElement>('.nav-links');
 const toggle = document.querySelector<HTMLButtonElement>('.menu-toggle');
-function closeMenu() {
+function closeMenu(restoreFocus = false) {
+  const wasOpen = toggle?.getAttribute('aria-expanded') === 'true';
   toggle?.setAttribute('aria-expanded', 'false');
   toggle?.setAttribute('aria-label', t('展开导航'));
+  if (restoreFocus && wasOpen) toggle?.focus({ preventScroll: true });
   nav?.classList.remove('is-open');
+  // Stop closing links from being reached during the visual transition.
+  if (nav) nav.inert = mobileNavigation.matches;
   syncNavigationSurface();
 }
-toggle?.addEventListener('click', () => {
+closeMenu();
+toggle?.addEventListener('click', (event) => {
   closePreferences();
-  const open = toggle.getAttribute('aria-expanded') !== 'true';
-  toggle.setAttribute('aria-expanded', String(open));
-  toggle.setAttribute('aria-label', open ? t('收起导航') : t('展开导航'));
-  nav?.classList.toggle('is-open', open);
+  if (toggle.getAttribute('aria-expanded') === 'true') {
+    closeMenu();
+    return;
+  }
+  if (!nav || !mobileNavigation.matches) return;
+  toggle.setAttribute('aria-expanded', 'true');
+  toggle.setAttribute('aria-label', t('收起导航'));
+  nav.inert = false;
+  nav.classList.add('is-open');
   syncNavigationSurface();
+  // Keyboard and assistive-technology clicks start navigation at the visible links.
+  if (event.detail === 0) nav.querySelector('a')?.focus({ preventScroll: true });
 });
-nav?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeMenu));
+nav?.querySelectorAll('a').forEach((link) => link.addEventListener('click', () => closeMenu()));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    const wasOpen = toggle?.getAttribute('aria-expanded') === 'true';
-    closeMenu();
+    closeMenu(true);
     closePreferences(true);
-    if (wasOpen) toggle?.focus();
   }
 });
 document.addEventListener('click', (event) => {
   if (event.target instanceof Element && !event.target.closest('.nav-shell')) closeMenu();
 });
+document.addEventListener('focusin', (event) => {
+  if (event.target instanceof Element && !event.target.closest('.nav-shell')) closeMenu();
+});
 
 backdrop?.addEventListener('click', () => {
-  closeMenu();
-  closePreferences();
+  closeMenu(true);
+  closePreferences(true);
 });
-matchMedia('(max-width: 767px)').addEventListener('change', () => {
+mobileNavigation.addEventListener('change', () => {
+  // A desktop link losing visibility at the breakpoint should not lose keyboard position.
+  if (mobileNavigation.matches && nav?.contains(document.activeElement))
+    toggle?.focus({ preventScroll: true });
   closeMenu();
   closePreferences();
 });
