@@ -69,10 +69,10 @@ import { localePath, locales } from '../i18n';
       <h1>404 · 页面未找到</h1>
       <p>这个页面不存在，或地址已经变更。</p>
       <p lang="en">This page doesn’t exist or has moved.</p>
-      <a href={localePath('zh-CN')}>返回首页 <span lang="en">/ Home</span></a>
+      <a href={localePath('zh-CN')}>返回首页（简体中文） <span lang="en">/ Home</span></a>
       <nav aria-label="选择语言 / Choose a language">
         <ul>
-          {locales.map(({ code, label }) => (
+          {locales.filter(({ code }) => code !== 'zh-CN').map(({ code, label }) => (
             <li><a href={localePath(code)} lang={code} hreflang={code}>{label}</a></li>
           ))}
         </ul>
