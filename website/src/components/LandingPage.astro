@@ -478,7 +478,7 @@ interface Props {
     </div>
     <nav class="footer-languages" aria-label={t('语言')}>
       {locales.map(({ code, label }) => (
-        <a href={localePath(code)} lang={code} hreflang={code} aria-current={locale === code ? 'page' : undefined}>
+        <a href={localePath(code)} lang={code} hreflang={code} data-language={code} aria-current={locale === code ? 'page' : undefined}>
           {label}
         </a>
       ))}
