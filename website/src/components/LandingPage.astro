@@ -476,6 +476,13 @@ interface Props {
         </a>
       </div>
     </div>
+    <nav class="footer-languages" aria-label={t('语言')}>
+      {locales.map(({ code, label }) => (
+        <a href={localePath(code)} lang={code} hreflang={code} data-language={code} aria-current={locale === code ? 'page' : undefined}>
+          {label}
+        </a>
+      ))}
+    </nav>
     <div class="footer-bottom">
       <span>{t('额度与用量，随时掌握。')}</span>
       <span>
@@ -491,6 +498,31 @@ interface Props {
 </Base>
 
 <style>
+  .footer-languages {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1rem;
+    padding-block: 0.5rem;
+  }
+
+  .footer-languages a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .footer-languages a[aria-current='page'] {
+    font-weight: 700;
+  }
+
+  .footer-languages a:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+
   .download-alternative {
     flex-wrap: wrap;
   }
