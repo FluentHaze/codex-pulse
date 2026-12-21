@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, appendFile, rm, utimes } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, appendFile, rename, rm, stat, utimes } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -268,6 +268,38 @@ test('store supports titles, appended records, safe identifiers, empty directori
     await assert.rejects(store.read(id));
   } finally {
     assert.ok(root.startsWith(join(tmpdir(), 'pulse-tokens-')));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('chat details refresh when a rollout is replaced with the same size and mtime', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pulse-replaced-rollout-'));
+  try {
+    const path = join(root, 'rollout-replaced.jsonl');
+    const replacement = join(root, 'replacement.tmp');
+    const time = new Date('2026-10-22T12:00:00Z');
+    const records = (input: number) =>
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'chat-id', cwd: 'project' } }),
+        context('turn'),
+        token(usage(input, 2), usage(input, 2)),
+      ].join('\n') + '\n';
+    await writeFile(path, records(10));
+    await utimes(path, time, time);
+    const store = new TokenStore(() => root);
+    const id = (await store.list(true)).sessions[0].id;
+    assert.equal((await store.read(id)).turns[0].tokens?.total, 12);
+
+    const before = await stat(path);
+    await writeFile(replacement, records(20));
+    await utimes(replacement, time, time);
+    await rename(replacement, path);
+    const after = await stat(path);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.equal(after.size, before.size);
+    assert.equal((await store.read(id)).turns[0].tokens?.total, 22);
+    assert.equal((await store.read(id)).turns[0].tokens?.total, 22);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
