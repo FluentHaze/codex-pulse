@@ -1,0 +1,65 @@
+name: Pulse Windows in-app upgrade verification
+on:
+  push:
+    branches: [ci/pulse-windows-native-update]
+    paths: ['.github/workflows/in-app-upgrade-windows.yml', 'scripts/ci-pulse-win-in-app-upgrade.cjs']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pulse-in-app-upgrade-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  upgrade:
+    if: github.ref == 'refs/heads/ci/pulse-windows-native-update'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: win
+            baseline_asset: Codex-Pulse-Setup-0.1.41-x64.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Retrieve validated candidate bytes
+        uses: actions/download-artifact@v4
+        with:
+          name: pulse-v0.1.42-windows-latest
+          run-id: '50975328273'
+          artifact-ids: '17512607551'
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify exact candidate SHA-256 against validation artifacts
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/candidate"
+          node -e 'const fs=require("node:fs"),c=require("node:crypto");if(fs.readFileSync("VALIDATED-SOURCE.txt","utf8").split(/\r?\n/).slice(0,2).join("|")!=="65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e|0.1.42")throw Error("Provenance mismatch");const rows=fs.readFileSync("SHA256SUMS-candidate.txt","utf8").trim().split(/\r?\n/); if(rows.length<2)process.exit(1); for(const row of rows){const m=row.match(/^([a-f0-9]{64})  ([^/\\]+)$/); if(!m||[".",".."].includes(m[2])||c.createHash("sha256").update(fs.readFileSync(m[2])).digest("hex")!==m[1])throw Error("Artifact digest mismatch: "+row);}'
+      - name: Retrieve and verify released baseline installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ matrix.baseline_asset }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/baseline-download"
+          gh release download v0.1.41 --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$RUNNER_TEMP/baseline-download"
+          digest="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.41" --jq ".assets[] | select(.name == \"$ASSET\") | .digest")"
+          node -e 'const p=process.argv.slice(1);const h=require("node:crypto").createHash("sha256");const stream=require("node:fs").createReadStream(p[0]);stream.on("data",b=>h.update(b));stream.on("end",()=>{if("sha256:"+h.digest("hex")!==p[1]) process.exitCode=1;});' "$RUNNER_TEMP/baseline-download/$ASSET" "$digest"
+      - name: Windows in-app upgrade via isolated update source
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:OLD_EXE = Join-Path $env:RUNNER_TEMP 'baseline-download/Codex-Pulse-Setup-0.1.41-x64.exe'
+          $matches = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'candidate') -Recurse -File -Filter 'latest.yml')
+          if ($matches.Count -ne 1) { throw 'Expected exactly one Windows update manifest' }
+          $env:WIN_ASSETS = $matches[0].DirectoryName
+          node scripts/ci-pulse-win-in-app-upgrade.cjs
