@@ -1,0 +1,57 @@
+name: Pulse Mac packaged native update helper
+on:
+  push:
+    branches: [ci/pulse-mac-native-update]
+    paths: [.github/workflows/ci-pulse-mac-in-app-upgrade.yml, scripts/ci-pulse-mac-in-app-upgrade.cjs]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50977556537
+          artifact-ids: 17513553361
+          merge-multiple: true
+          path: candidate
+      - name: Verify exact packages and exercise native installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          (cd candidate; test "$(sed -n '1p' VALIDATED-SOURCE.txt)" = 65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e; test "$(sed -n '2p' VALIDATED-SOURCE.txt)" = 0.1.42; shasum -a 256 -c SHA256SUMS-candidate.txt)
+          old=Codex-Pulse-0.1.41-mac-arm64.dmg
+          gh release download v0.1.41 --pattern "$old" --dir "$RUNNER_TEMP"
+          digest="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.1.41" --jq ".assets[]|select(.name == \"$old\")|.digest")"
+          test "$digest" = "sha256:$(shasum -a 256 "$RUNNER_TEMP/$old" | cut -d' ' -f1)"
+          apps="$(sudo mktemp -d /Applications/PulseCI.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$apps"
+          root="$(mktemp -d)"
+          root="$(cd "$root" && pwd -P)"
+          mkdir "$root/mount"
+          export QA_APP="$apps/Codex Pulse.app"
+          export QA_PROFILE="$HOME/Library/Application Support/Codex Pulse"
+          export QA_ALT_PROFILE="$HOME/Library/Application Support/codex-pulse"
+          test ! -e "$QA_PROFILE" && test ! -e "$QA_ALT_PROFILE"
+          trap 'hdiutil detach "$root/mount" >/dev/null 2>&1 || true; rm -rf "$apps" "$QA_PROFILE" "$QA_ALT_PROFILE"' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$RUNNER_TEMP/$old" >/dev/null
+          ditto "$root/mount/Codex Pulse.app" "$QA_APP"
+          hdiutil detach "$root/mount" >/dev/null
+          export QA_ASSETS="$PWD/candidate"
+          hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$QA_ASSETS/Codex-Pulse-0.1.42-mac-arm64.dmg" >/dev/null
+          export QA_EXPECT_ASAR="$(shasum -a 256 "$root/mount/Codex Pulse.app/Contents/Resources/app.asar" | cut -d' ' -f1)"
+          hdiutil detach "$root/mount" >/dev/null
+          node scripts/ci-pulse-mac-in-app-upgrade.cjs
