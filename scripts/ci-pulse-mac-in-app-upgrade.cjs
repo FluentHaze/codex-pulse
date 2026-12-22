@@ -96,7 +96,7 @@ async function openRenderer(exe) {
 async function main(){
   assert.equal(process.platform,'darwin'); assert.equal(process.arch,'arm64');
   assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted'); assert.equal(process.env.GITHUB_ACTIONS,'true');
-  const {QA_APP, QA_PROFILE, QA_ASSETS, QA_EXPECT_ASAR, RUNNER_TEMP}=process.env;
+  const {QA_APP, QA_PROFILE, QA_ALT_PROFILE, QA_ASSETS, QA_EXPECT_ASAR, RUNNER_TEMP}=process.env;
   const exe=join(QA_APP,'Contents','MacOS','Codex Pulse');
   const update=join(QA_PROFILE,'mac-update'), dm='Codex-Pulse-0.1.42-mac-arm64.dmg';
   const manifest=await fs.readFile(join(QA_ASSETS,'latest-mac.yml'),'utf8');
@@ -104,10 +104,14 @@ async function main(){
   assert(entry);
   const sessions=join(RUNNER_TEMP,'pulse-fixture-sessions');
   await fs.mkdir(sessions,{recursive:true});
-  await fs.mkdir(update);
-  await fs.copyFile(join(QA_ASSETS,dm),join(update,'update.dmg'));
-  await fs.writeFile(join(update,'ready.json'),JSON.stringify({version,tag:'v'+version,files:[entry]}));
-  await fs.writeFile(join(QA_PROFILE,'pulse.json'),JSON.stringify({settings:{language:'en',sessionPath:sessions}}));
+  for(const profile of [QA_PROFILE,QA_ALT_PROFILE]){
+    const cache=join(profile,'mac-update');
+    await fs.mkdir(profile);
+    await fs.mkdir(cache);
+    await fs.copyFile(join(QA_ASSETS,dm),join(cache,'update.dmg'));
+    await fs.writeFile(join(cache,'ready.json'),JSON.stringify({version,tag:'v'+version,files:[entry]}));
+    await fs.writeFile(join(profile,'pulse.json'),JSON.stringify({settings:{language:'en',sessionPath:sessions}}));
+  }
   const started=[];
   let reopened;
   try {
