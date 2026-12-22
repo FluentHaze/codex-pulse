@@ -30,7 +30,7 @@ jobs:
           npm run build
       - name: Package without publishing (Mac)
         if: runner.os == 'macOS'
-        run: npx --no-install electron-builder --mac --arm64 --publish never
+        run: npx --no-install electron-builder --mac --publish never
       - name: Package without publishing (Windows)
         if: runner.os == 'Windows'
         run: npx --no-install electron-builder --win nsis portable --x64 --publish never
@@ -84,9 +84,13 @@ jobs:
           $url = 'https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.41'
           $oldFile = Join-Path $root $old
           Invoke-WebRequest "$url/$old" -OutFile $oldFile
-          $checksum = (Invoke-RestMethod "$url/SHA256SUMS-v0.1.41.txt" | Select-String -Pattern ([regex]::Escape($old)) -AllMatches).Line
-          $expected = ($checksum -split "\r?\n" | Where-Object { $_ -match [regex]::Escape($old) } | Select-Object -First 1).Split(' ')[0]
-          if (!$expected -or (Get-FileHash $oldFile).Hash -ne $expected) { throw 'Old NSIS SHA256 mismatch' }
+          $sumFile = Join-Path $root 'SHA256SUMS'
+          Invoke-WebRequest "$url/SHA256SUMS-v0.1.41.txt" -OutFile $sumFile
+          $sumLine = Get-Content $sumFile | Where-Object { $_ -match ([regex]::Escape($old) + '\s*$') } | Select-Object -First 1
+          if (!$sumLine -or $sumLine -notmatch '^([a-fA-F0-9]{64})\s+') { throw 'Official manifest has no Windows Setup checksum' }
+          $expected = $Matches[1]
+          $actual = (Get-FileHash -Algorithm SHA256 $oldFile).Hash
+          if ($actual -ne $expected) { throw "Official Setup SHA256 mismatch ($actual vs $expected)" }
           $prefs = Join-Path $profileDir 'pulse.json'
           @{settings=@{language='en';sessionPath=$sessions}} | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 $prefs
           $new = Get-ChildItem release -Filter '*Setup-0.1.42-x64.exe' | Select-Object -First 1
@@ -105,3 +109,46 @@ jobs:
           }
           Install-And-Launch $oldFile '0.1.41'
           Install-And-Launch $new.FullName '0.1.42'
+      - name: Validate manifest references and record candidate provenance
+        shell: bash
+        run: |
+          node <<'JS'
+          const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+          const dir='release';
+          const files=fs.readdirSync(dir).filter(name=>fs.statSync(path.join(dir,name)).isFile());
+          const wanted=process.platform==='darwin'
+            ? ['mac-arm64.dmg','mac-arm64.zip','mac-x64.dmg','mac-x64.zip']
+            : ['Setup-0.1.42-x64.exe','win-x64.exe'];
+          for(const suffix of wanted) {
+            if(!files.some(name=>name.includes('0.1.42')&&name.endsWith(suffix))) throw new Error('Missing '+suffix);
+          }
+          const yamlName=process.platform==='darwin'?'latest-mac.yml':'latest.yml';
+          const manifest=fs.readFileSync(path.join(dir,yamlName),'utf8');
+          const entries=[...manifest.matchAll(/^\s*-\s*url:\s*(.*?)\s*\r?\n\s*sha512:\s*(\S+)/gm)];
+          if(!entries.length) throw new Error('No checksums in manifest');
+          for(const [, url, sha] of entries) {
+            const name=decodeURIComponent(url.replace(/^['"]|['"]$/g,''));
+            if(!files.includes(name)) throw new Error('Manifest file missing: '+name);
+            const hash=crypto.createHash('sha512').update(fs.readFileSync(path.join(dir,name))).digest('base64');
+            if(hash!==sha)throw new Error('Manifest SHA512 mismatch: '+name);
+          }
+          const sums=files.filter(name=>/\.(dmg|zip|exe|blockmap|yml)$/.test(name)).sort().map(name=>{
+            const hash=crypto.createHash('sha256').update(fs.readFileSync(path.join(dir,name))).digest('hex');
+            return hash+'  '+name;
+          });
+          fs.writeFileSync(path.join(dir,'SHA256SUMS-candidate.txt'),sums.join('\n')+'\n');
+          fs.writeFileSync(path.join(dir,'VALIDATED-SOURCE.txt'),'65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e\n0.1.42\n'+process.platform+'\n');
+          console.log('Verified release manifest:',yamlName);
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulse-v0.1.42-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.zip
+            release/*.dmg
+            release/*.blockmap
+            release/latest*.yml
+            release/SHA256SUMS-candidate.txt
+            release/VALIDATED-SOURCE.txt
