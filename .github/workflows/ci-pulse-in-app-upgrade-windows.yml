@@ -31,7 +31,6 @@ jobs:
       - name: Retrieve validated candidate bytes
         uses: actions/download-artifact@v4
         with:
-          name: pulse-v0.1.42-windows-latest
           run-id: '50975328273'
           artifact-ids: '17512607551'
           merge-multiple: true
