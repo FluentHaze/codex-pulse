@@ -406,7 +406,8 @@ export class TokenStore {
       throw new Error('无法读取聊天记录，请刷新列表或检查权限');
     });
     if (info.size > MAX_FILE_SIZE) throw new Error('该聊天记录超过 256 MB，暂不支持读取');
-    const stamp = `${info.mtimeMs}:${info.size}`;
+    // A restored rollout can have the same length and modification time as the previous file.
+    const stamp = JSON.stringify([path, info.dev, info.ino, info.ctimeMs, info.mtimeMs, info.size]);
     const cached = this.cache.get(id);
     if (cached?.stamp === stamp) return { ...cached.data, updatedAt: Date.now() };
     const parser = new TokenParser();
