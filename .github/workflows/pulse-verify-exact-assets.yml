@@ -1,0 +1,85 @@
+name: Pulse exact candidate artifacts and old Mac download
+on:
+  push:
+    branches: [ci/pulse-exact-asset-verification]
+    paths: [.github/workflows/pulse-verify-exact-assets.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 97c608d7176ba4119c34c6bb60b996e3b9ebb719
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50977556537
+          merge-multiple: true
+          artifact-ids: 17513553361
+          path: verified/mac
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50975328273
+          merge-multiple: true
+          artifact-ids: 17512607551
+          path: verified/win
+      - name: Verify provenance and exact public bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in verified/mac verified/win; do
+            (
+              cd "$dir"
+              test "$(sed -n '1p' VALIDATED-SOURCE.txt)" = 65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e
+              test "$(sed -n '2p' VALIDATED-SOURCE.txt)" = 0.1.42
+              shasum -a 256 -c SHA256SUMS-candidate.txt
+            )
+          done
+      - name: Exercise real old Mac download validation with exact candidate bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pulse-verify"
+          node --experimental-transform-types --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import { Readable } from 'node:stream';
+          import { createHash } from 'node:crypto';
+          import { join } from 'node:path';
+          import { MacUpdateDownload } from './electron/mac-update.ts';
+          const root=join(process.env.RUNNER_TEMP,'pulse-verify');
+          const assets='verified/mac';
+          const manifest=fs.readFileSync(join(assets,'latest-mac.yml'),'utf8');
+          const files=[...manifest.matchAll(/^\s*-\s*url:\s*(.*?)\s*\r?\n\s*sha512:\s*(\S+)\s*\r?\n\s*size:\s*(\d+)/gm)].map(([,url,sha512,size])=>({url:url.replace(/^['"]|['"]$/g,''),sha512,size:Number(size)}));
+          assert.match(manifest,/^version: 0\.1\.42\r?$/m);
+          const name='Codex-Pulse-0.1.42-mac-arm64.dmg';
+          const dm=join(assets,name);
+          const entry=files.find(item=>decodeURIComponent(item.url)===name);
+          assert(entry);
+          const target='https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.42/'+name;
+          let fetched=0;
+          const downloader=new MacUpdateDownload(root,'arm64','0.1.41',async url=>{
+            assert.equal(url,target);
+            fetched++;
+            return new Response(Readable.toWeb(fs.createReadStream(dm)),{headers:{'content-length':String(entry.size)}});
+          },()=>{});
+          await downloader.download({version:'0.1.42',tag:'v0.1.42',files});
+          const installer=await downloader.installerPath();
+          const got=createHash('sha512').update(fs.readFileSync(installer)).digest('base64');
+          assert.equal(got,entry.sha512);
+          assert.equal(fetched,1);
+          console.log('Exact candidate DMG accepted by real old Mac download + installerPath validation; fixture fetch only.');
+          JS
+          mkdir "$RUNNER_TEMP/pulse-verify/mount"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/pulse-verify/mount" "$RUNNER_TEMP/pulse-verify/update.dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/pulse-verify/mount"' EXIT
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RUNNER_TEMP/pulse-verify/mount/Codex Pulse.app/Contents/Info.plist")" = 0.1.42
+          codesign --verify --deep --strict "$RUNNER_TEMP/pulse-verify/mount/Codex Pulse.app"
