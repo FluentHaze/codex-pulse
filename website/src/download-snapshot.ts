@@ -10,12 +10,12 @@ type DownloadKey =
   | 'win-x64-setup'
   | 'win-x64-portable';
 const bundledAssets: Partial<Record<DownloadKey, { tag: string; name: string }>> = {
-  'mac-arm64-dmg': { tag: 'v0.1.41', name: 'Codex-Pulse-0.1.41-mac-arm64.dmg' },
-  'mac-arm64-zip': { tag: 'v0.1.41', name: 'Codex-Pulse-0.1.41-mac-arm64.zip' },
-  'mac-x64-dmg': { tag: 'v0.1.41', name: 'Codex-Pulse-0.1.41-mac-x64.dmg' },
-  'mac-x64-zip': { tag: 'v0.1.41', name: 'Codex-Pulse-0.1.41-mac-x64.zip' },
-  'win-x64-setup': { tag: 'v0.1.41', name: 'Codex-Pulse-Setup-0.1.41-x64.exe' },
-  'win-x64-portable': { tag: 'v0.1.41', name: 'Codex-Pulse-0.1.41-win-x64.exe' },
+  'mac-arm64-dmg': { tag: 'v0.1.42', name: 'Codex-Pulse-0.1.42-mac-arm64.dmg' },
+  'mac-arm64-zip': { tag: 'v0.1.42', name: 'Codex-Pulse-0.1.42-mac-arm64.zip' },
+  'mac-x64-dmg': { tag: 'v0.1.42', name: 'Codex-Pulse-0.1.42-mac-x64.dmg' },
+  'mac-x64-zip': { tag: 'v0.1.42', name: 'Codex-Pulse-0.1.42-mac-x64.zip' },
+  'win-x64-setup': { tag: 'v0.1.42', name: 'Codex-Pulse-Setup-0.1.42-x64.exe' },
+  'win-x64-portable': { tag: 'v0.1.42', name: 'Codex-Pulse-0.1.42-win-x64.exe' },
 };
 
 export function bundledDownload(key: DownloadKey) {
