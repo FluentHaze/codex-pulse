@@ -45,7 +45,12 @@ jobs:
           curl -fLsS "$url/$old" -o "$root/$old"
           curl -fLsS "$url/SHA256SUMS-v0.1.41.txt" -o "$root/SHA256SUMS"
           (cd "$root"; awk -v file="$old" '$2==file && NF==2 && length($1)==64 && $1 !~ /[^0-9a-fA-F]/ {print; n++} END {if(n!=1) exit 1}' SHA256SUMS > exact.sha256; shasum -a 256 -c exact.sha256)
-          mkdir "$root/mount" "$root/apps" "$root/profile" "$root/sessions"
+          mkdir "$root/mount" "$root/profile" "$root/sessions"
+          # The packaged app intentionally relaunches out of any non-Applications install.
+          # Provision a unique writable install directory on this ephemeral hosted runner.
+          apps="$(sudo mktemp -d /Applications/PulseCI.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$apps"
+          trap 'rm -rf "$apps"' EXIT
           node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({settings:{language:"en",sessionPath:process.argv[2]}}))' "$root/profile/pulse.json" "$root/sessions"
           test -f release/latest-mac.yml
           grep -Eq '^version: 0\.1\.42$' release/latest-mac.yml
@@ -54,12 +59,12 @@ jobs:
           shasum -a 256 "$next"
           install_launch() {
             hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$1" >/dev/null
-            ditto "$root/mount/Codex Pulse.app" "$root/apps/Codex Pulse.next"
+            ditto "$root/mount/Codex Pulse.app" "$apps/Codex Pulse.next"
             hdiutil detach "$root/mount" >/dev/null
-            rm -rf "$root/apps/Codex Pulse.app"
-            mv "$root/apps/Codex Pulse.next" "$root/apps/Codex Pulse.app"
-            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$root/apps/Codex Pulse.app/Contents/Info.plist")" = "$2"
-            app="$root/apps/Codex Pulse.app"
+            rm -rf "$apps/Codex Pulse.app"
+            mv "$apps/Codex Pulse.next" "$apps/Codex Pulse.app"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$apps/Codex Pulse.app/Contents/Info.plist")" = "$2"
+            app="$apps/Codex Pulse.app"
             open -n "$app" --args --user-data-dir="$root/profile"
             pid=
             for attempt in $(seq 1 20); do
