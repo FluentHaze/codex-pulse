@@ -141,7 +141,7 @@ async function main() {
   const live = [];
   let relaunched;
   try {
-    const active = await ps('@(Get-Process -Name 'Codex Pulse' -ErrorAction SilentlyContinue).Count');
+    const active = await ps("@(Get-Process -Name 'Codex Pulse' -ErrorAction SilentlyContinue).Count");
     assert.equal(active, '0', 'Runner already has Codex Pulse running');
     await ps(`$ErrorActionPreference='Stop'
       $p=Start-Process -FilePath $env:QA_OLD -ArgumentList "/S /D=$env:QA_DEST" -Wait -PassThru
