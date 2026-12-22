@@ -45,7 +45,7 @@ jobs:
           url=https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.41
           curl -fLsS "$url/$old" -o "$root/$old"
           curl -fLsS "$url/SHA256SUMS-v0.1.41.txt" -o "$root/SHA256SUMS"
-          (cd "$root"; grep -F "$old" SHA256SUMS | shasum -a 256 -c -)
+          (cd "$root"; awk -v file="$old" '$2==file && NF==2 && length($1)==64 && $1 !~ /[^0-9a-fA-F]/ {print; n++} END {if(n!=1) exit 1}' SHA256SUMS > exact.sha256; shasum -a 256 -c exact.sha256)
           mkdir "$root/mount" "$root/apps" "$root/profile" "$root/sessions"
           node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({settings:{language:"en",sessionPath:process.argv[2]}}))' "$root/profile/pulse.json" "$root/sessions"
           test -f release/latest-mac.yml
@@ -114,8 +114,15 @@ jobs:
         run: |
           node <<'JS'
           const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
-          const dir='release';
-          const files=fs.readdirSync(dir).filter(name=>fs.statSync(path.join(dir,name)).isFile());
+          const dir='publish-staging';
+          fs.mkdirSync(dir);
+          const original=fs.readdirSync('release').filter(name=>/\.(dmg|zip|exe|blockmap)$|^latest.*\.yml$/.test(name)&&fs.statSync(path.join('release',name)).isFile());
+          for(const raw of original) {
+            const name=raw.replace(/ /g,'-');
+            if(!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('Unsupported public name: '+name);
+            fs.copyFileSync(path.join('release',raw),path.join(dir,name),fs.constants.COPYFILE_EXCL);
+          }
+          const files=fs.readdirSync(dir);
           const wanted=process.platform==='darwin'
             ? ['mac-arm64.dmg','mac-arm64.zip','mac-x64.dmg','mac-x64.zip']
             : ['Setup-0.1.42-x64.exe','win-x64.exe'];
@@ -124,11 +131,12 @@ jobs:
           }
           const yamlName=process.platform==='darwin'?'latest-mac.yml':'latest.yml';
           const manifest=fs.readFileSync(path.join(dir,yamlName),'utf8');
-          const entries=[...manifest.matchAll(/^\s*-\s*url:\s*(.*?)\s*\r?\n\s*sha512:\s*(\S+)/gm)];
+          const entries=[...manifest.matchAll(/^\s*-\s*url:\s*(.*?)\s*\r?\n\s*sha512:\s*(\S+)\s*\r?\n\s*size:\s*(\d+)/gm)];
           if(!entries.length) throw new Error('No checksums in manifest');
-          for(const [, url, sha] of entries) {
+          for(const [, url, sha, size] of entries) {
             const name=decodeURIComponent(url.replace(/^['"]|['"]$/g,''));
             if(!files.includes(name)) throw new Error('Manifest file missing: '+name);
+            if(fs.statSync(path.join(dir,name)).size!==Number(size)) throw new Error('Manifest size mismatch: '+name);
             const hash=crypto.createHash('sha512').update(fs.readFileSync(path.join(dir,name))).digest('base64');
             if(hash!==sha)throw new Error('Manifest SHA512 mismatch: '+name);
           }
@@ -145,10 +153,10 @@ jobs:
           name: pulse-v0.1.42-${{ matrix.os }}
           if-no-files-found: error
           path: |
-            release/*.exe
-            release/*.zip
-            release/*.dmg
-            release/*.blockmap
-            release/latest*.yml
-            release/SHA256SUMS-candidate.txt
-            release/VALIDATED-SOURCE.txt
+            publish-staging/*.exe
+            publish-staging/*.zip
+            publish-staging/*.dmg
+            publish-staging/*.blockmap
+            publish-staging/latest*.yml
+            publish-staging/SHA256SUMS-candidate.txt
+            publish-staging/VALIDATED-SOURCE.txt
