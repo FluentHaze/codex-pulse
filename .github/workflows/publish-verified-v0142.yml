@@ -1,0 +1,158 @@
+name: Publish staged and verified Codex Pulse v0.1.42
+on:
+  push:
+    branches: [release/pulse-v0.1.42-publish]
+    paths: ['.github/workflows/publish-verified-v0142.yml']
+permissions: {}
+concurrency:
+  group: pulse-v0142-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'FluentHaze/codex-pulse' && github.ref == 'refs/heads/release/pulse-v0.1.42-publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Reverify exact staged assets and promote verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=2c55dc2e5dfc7347b384ba45fb93708d1a3e2f0a
+          source=c5b5a5cf1a6a8758b35b18712003feccc6eb09cd
+          tag=v0.1.42
+          api="repos/$GITHUB_REPOSITORY"
+          app=65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e
+          [[ "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" == "$base" ]]
+          [[ "$(gh api "$api/git/ref/heads/fix/refresh-replaced-token-rollouts" --jq .object.sha)" == "$source" ]]
+          [[ "$(gh api "$api/compare/$app...$source" --jq '[.files[].filename] | sort | join(",")')" == 'package-lock.json,package.json' ]]
+          [[ "$(gh api "$api/compare/$base...$source" --jq '[.files[].filename] | sort | join(",")')" == 'electron/token-store.ts,package-lock.json,package.json,tests/tokens.test.ts' ]]
+          # Assert version-only package changes are identical to the app input used by the installer jobs.
+          for filename in package.json package-lock.json; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/$filename?ref=$app" > "old-$filename"
+            gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/$filename?ref=$source" > "new-$filename"
+            jq -e '.version == "0.1.42"' "new-$filename"
+            if [[ "$filename" == package-lock.json ]]; then
+              jq -e '.packages[""].version == "0.1.42"' "new-$filename"
+              jq -S '.version = "0.1.42" | .packages[""].version = "0.1.42"' "old-$filename" > expected.json
+            else
+              jq -S '.version = "0.1.42"' "old-$filename" > expected.json
+            fi
+            jq -S '.' "new-$filename" > observed.json
+            cmp expected.json observed.json
+          done
+          [[ "$(gh api "$api/releases/latest" --jq .tag_name)" == v0.1.41 ]]
+          gh api "$api/actions/jobs/157370332421" | jq -e '.conclusion == "success" and .run_id == 50975328273 and .name == "validate (windows-latest)"'
+          gh api "$api/actions/jobs/157377593393" | jq -e '.conclusion == "success" and .run_id == 50977556537 and .name == "validate (macos-15)"'
+          gh api "$api/actions/runs/50990972925" | jq -e '.conclusion == "success" and .head_sha == "b953d9076865cfa42ab153f1e2150b4891072747"'
+          gh api "$api/actions/runs/50991436003" | jq -e '.conclusion == "success" and .head_sha == "066d2107c2686b42fc6fe1c976c012ccd0885b5c"'
+          gh api "$api/actions/runs/50990451346" | jq -e '.conclusion == "success" and .head_sha == "94a0e84cc4f9f3ef1e3e1077a23174771e7f916a"'
+          download() {
+            local platform="$1" run="$2" id="$3" sha="$4" name="$5" candidate="$6"
+            gh api "$api/actions/runs/$run" | jq -e --arg candidate "$candidate" '.head_sha == $candidate'
+            gh api "$api/actions/runs/$run/artifacts" | jq -e --argjson id "$id" --arg name "$name" --arg sha "sha256:$sha" --arg candidate "$candidate" \
+              '.artifacts[] | select(.id == $id and .name == $name and .digest == $sha and .expired == false and .workflow_run.head_sha == $candidate)' >/dev/null
+            gh api "$api/actions/artifacts/$id/zip" > "$platform.zip"
+            printf '%s  %s.zip\n' "$sha" "$platform" | sha256sum --check
+          }
+          download win 50975328273 17512607551 ba9d89b69356f46f0df9c1bdb4337e6034d5fbb372f1e14ed7a7447db1bd94e8 pulse-v0.1.42-windows-latest d0d649132428006cce99ddc8fb2f556d080681de
+          download mac 50977556537 17513553361 922eea6edc3a4b1710921160a91b817e9f42ab9a6b06489838141d940e258cb8 pulse-v0.1.42-macos-15 8685e0a201d23f751ecc7de9af95e1ab0b897a3d
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import pathlib
+          import shutil
+          import subprocess
+          import zipfile
+          
+          version = "0.1.42"
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+          
+          def digest(path, alg, b64=False):
+              with path.open("rb") as stream:
+                  value = hashlib.file_digest(stream, alg)
+              return base64.b64encode(value.digest()).decode("ascii") if b64 else value.hexdigest()
+          
+          out = pathlib.Path("publish-assets")
+          out.mkdir()
+          mac_bins = {f"Codex-Pulse-{version}-mac-{arch}.{ext}" for arch in ("arm64", "x64") for ext in ("dmg", "zip")}
+          setup = f"Codex-Pulse-Setup-{version}-x64.exe"
+          win_bin = f"Codex-Pulse-{version}-win-x64.exe"
+          win = {win_bin, setup, setup + ".blockmap", "latest.yml"}
+          mac = mac_bins | {name + ".blockmap" for name in mac_bins} | {"latest-mac.yml"}
+          for platform, expected in (("mac", mac), ("win", win)):
+              with zipfile.ZipFile(platform + ".zip") as archive:
+                  entries = [item for item in archive.infolist() if not item.is_dir() and "/" not in item.filename]
+                  names = [item.filename for item in entries if item.filename in expected]
+                  require(len(names) == len(expected) and set(names) == expected,
+                      f"{platform} artifact mismatch. Expected: {sorted(expected)}. Found: {[item.filename for item in entries]}")
+                  sha_lines = archive.read("SHA256SUMS-candidate.txt").decode("utf-8").splitlines()
+                  signed = dict(line.split("  ", 1)[::-1] for line in sha_lines)
+                  proof = archive.read("VALIDATED-SOURCE.txt").decode("utf-8").splitlines()
+                  require(proof == ["65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e",version,{"win":"win32","mac":"darwin"}[platform]], f"{platform}: provenance mismatch")
+                  require(set(signed) == expected and len(sha_lines) == len(expected), f"{platform}: unexpected SHA inventory; extra={sorted(set(signed)-expected)} missing={sorted(expected-set(signed))}")
+                  require({item.filename for item in entries} == expected | {"SHA256SUMS-candidate.txt","VALIDATED-SOURCE.txt"} and len(entries)==len(expected)+2, f"{platform}: artifact inventory mismatch")
+                  for name in names:
+                      with archive.open(name) as src, (out / name).open("xb") as dst:
+                          shutil.copyfileobj(src, dst)
+                      require((out / name).stat().st_size > 0, f"Empty release asset {name}")
+                      require(digest(out / name, "sha256") == signed[name], f"Candidate SHA-256 mismatch: {name}")
+          
+          for manifest, expected, canonical in (("latest.yml", {setup}, {setup}), ("latest-mac.yml", mac_bins, {n for n in mac_bins if n.endswith(".zip")})):
+              doc = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-rdate", "-e",
+                  'puts JSON.generate(YAML.safe_load_file(ARGV.fetch(0), permitted_classes: [Time, Date]))', str(out / manifest)], text=True))
+              require(doc.get("version") == version, f"{manifest}: unexpected version")
+              rows = doc["files"]
+              require(len(rows) == len(expected) and {row.get("url") for row in rows} == expected, f"{manifest}: manifest contains unexpected targets: {rows}")
+              for row in rows:
+                  asset = out / row["url"]
+                  require(asset.stat().st_size == row.get("size"), f"{manifest}: size mismatch {asset.name}")
+                  require(digest(asset, "sha512", True) == row.get("sha512"), f"{manifest}: SHA-512 mismatch {asset.name}")
+              path = doc.get("path")
+              require(path in canonical and digest(out / path, "sha512", True) == doc.get("sha512"), f"{manifest}: top-level SHA-512/path mismatch")
+          
+          checksum_name = f"SHA256SUMS-v{version}.txt"
+          (out / checksum_name).write_text("".join(f"{digest(out / name, 'sha256')}  {name}\n" for name in sorted(win | mac)))
+          expected = {file.name: {"size": file.stat().st_size, "digest": "sha256:" + digest(file, "sha256")} for file in out.iterdir()}
+          pathlib.Path("expected-assets.json").write_text(json.dumps(expected, indent=2) + "\n")
+          print(f"Verified {len(expected)} assets against original archives and updater manifests.")
+          PY
+          gh api "$api/actions/runs/50991707634" | jq -e --arg stage "4116db2730ae639a2521383f703c92c98d8412a2" '.conclusion == "success" and .head_sha == $stage'
+          id=492361130
+          gh api "$api/releases/$id" > staged.json
+          verify_assets() {
+            jq -e --slurpfile expected expected-assets.json \
+              '(.assets | all(.state == "uploaded")) and
+               ([.assets[] | {key: .name, value: {size: .size, digest: .digest}}] | from_entries) == $expected[0]' "$1" >/dev/null
+          }
+          verify_assets staged.json
+          jq -e --arg tag "$tag" --arg source "$source" '.draft == true and .prerelease == false and .tag_name == $tag and .target_commitish == $source' staged.json
+          [[ "$(gh api "$api/releases/latest" --jq .tag_name)" == v0.1.41 ]]
+          gh api -X PATCH "$api/releases/$id" -F draft=false -f make_latest=true > published.json
+          verify_assets published.json
+          jq -e --arg tag "$tag" '.draft == false and .prerelease == false and .tag_name == $tag' published.json
+          [[ "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" == "$source" ]]
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 10 "https://api.github.com/$api/releases/latest" -o public.json &&
+              jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == false' public.json >/dev/null; then
+              break
+            fi
+            sleep 5
+          done
+          jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == false' public.json
+          verify_assets public.json
+          while IFS=$'\t' read -r name url; do
+            case "$name" in
+              *.yml|SHA256SUMS-*) curl -fsSL --retry 3 --max-time 30 "$url" -o public-download && cmp "publish-assets/$name" public-download ;;
+              *.exe|*.dmg|*.zip) curl -fsSL --retry 3 --max-time 30 --range 0-0 --max-filesize 1024 "$url" -o public-download
+                                [[ "$(wc -c < public-download)" == 1 ]]
+                                cmp -n 1 "publish-assets/$name" public-download ;;
+            esac
+          done < <(jq -r '.assets[] | [.name, .browser_download_url] | @tsv' public.json)
+          echo "Verified public latest release, source tag, 14 asset digests, downloaded manifests, and all six public binary URLs."
