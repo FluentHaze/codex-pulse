@@ -39,6 +39,7 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = arm64
           root="$(mktemp -d)"
+          root="$(cd "$root" && pwd -P)"
           old=Codex-Pulse-0.1.41-mac-arm64.dmg
           url=https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.41
           curl -fLsS "$url/$old" -o "$root/$old"
@@ -62,16 +63,25 @@ jobs:
             open -n "$app" --args --user-data-dir="$root/profile"
             pid=
             for attempt in $(seq 1 20); do
-              for candidate in $(pgrep -x 'Codex Pulse' || true); do
-                command="$(ps -p "$candidate" -o command= || true)"
+              for candidate in $(pgrep -f 'Codex Pulse\.app/Contents/MacOS/' || true); do
+                command="$(ps -ww -p "$candidate" -o command= || true)"
                 case "$command" in
-                  "$app/Contents/MacOS/Codex Pulse"*) pid="$candidate"; break ;;
+                  *"$root/profile"*) ;;
+                  *) continue ;;
                 esac
+                if /usr/sbin/lsof -n -a -p "$candidate" -d txt -Fn 2>/dev/null | grep -Fx "n$app/Contents/MacOS/Codex Pulse" >/dev/null; then
+                  pid="$candidate"
+                  break
+                fi
               done
               [ -z "$pid" ] || break
               sleep 1
             done
-            test -n "$pid"
+            if [ -z "$pid" ]; then
+              echo "No matching installed app process for $2; listing candidate command lines"
+              ps -axww -o pid=,command= | grep -F "Codex Pulse" || true
+              return 1
+            fi
             sleep 6
             kill -0 "$pid"
             ps -p "$pid" -o command=
