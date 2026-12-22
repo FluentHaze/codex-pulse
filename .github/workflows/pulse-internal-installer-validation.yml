@@ -1,0 +1,107 @@
+name: Pulse v0.1.42 isolated installer validation
+on:
+  push:
+    branches: [ci/pulse-v0.1.42-validation]
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - name: Verify source and pin version
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 65ee5962dc4bd4f8a1e43e52d5ddb5a37e1a901e
+          node -e "const f='package-lock.json',fs=require('fs');fs.writeFileSync(f,fs.readFileSync(f,'utf8').replaceAll('https://registry.npmmirror.com/','https://registry.npmjs.org/'))"
+          npm ci
+          npm version 0.1.42 --no-git-tag-version --ignore-scripts
+          npm test
+          npm run build
+      - name: Package without publishing (Mac)
+        if: runner.os == 'macOS'
+        run: npx --no-install electron-builder --mac --arm64 --publish never
+      - name: Package without publishing (Windows)
+        if: runner.os == 'Windows'
+        run: npx --no-install electron-builder --win nsis portable --x64 --publish never
+      - name: Verify released installer, launch and upgrade (Mac)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          root="$(mktemp -d)"
+          old=Codex-Pulse-0.1.41-mac-arm64.dmg
+          url=https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.41
+          curl -fLsS "$url/$old" -o "$root/$old"
+          curl -fLsS "$url/SHA256SUMS-v0.1.41.txt" -o "$root/SHA256SUMS"
+          (cd "$root"; grep -F "$old" SHA256SUMS | shasum -a 256 -c -)
+          mkdir "$root/mount" "$root/apps" "$root/profile" "$root/sessions"
+          node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({settings:{language:"en",sessionPath:process.argv[2]}}))' "$root/profile/pulse.json" "$root/sessions"
+          test -f release/latest-mac.yml
+          grep -Eq '^version: 0\.1\.42$' release/latest-mac.yml
+          next="$(find release -maxdepth 1 -name '*0.1.42*arm64.dmg' -print -quit)"
+          test -n "$next"
+          shasum -a 256 "$next"
+          install_launch() {
+            hdiutil attach -readonly -nobrowse -mountpoint "$root/mount" "$1" >/dev/null
+            ditto "$root/mount/Codex Pulse.app" "$root/apps/Codex Pulse.next"
+            hdiutil detach "$root/mount" >/dev/null
+            rm -rf "$root/apps/Codex Pulse.app"
+            mv "$root/apps/Codex Pulse.next" "$root/apps/Codex Pulse.app"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$root/apps/Codex Pulse.app/Contents/Info.plist")" = "$2"
+            "$root/apps/Codex Pulse.app/Contents/MacOS/Codex Pulse" --user-data-dir="$root/profile" >"$root/launch.log" 2>&1 &
+            pid=$!
+            sleep 8
+            kill -0 "$pid" || { cat "$root/launch.log"; return 1; }
+            kill "$pid"
+            wait "$pid" || true
+            node -e 'const s=require(process.argv[1]).settings;if(s.language!=="en"||s.sessionPath!==process.argv[2])process.exit(1)' "$root/profile/pulse.json" "$root/sessions"
+          }
+          install_launch "$root/$old" 0.1.41
+          install_launch "$next" 0.1.42
+      - name: Verify released installer, launch and upgrade (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('pulse-' + [guid]::NewGuid())
+          $profileDir = Join-Path $root 'data'
+          $sessions = Join-Path $root 'sessions'
+          $install = Join-Path $root 'app'
+          New-Item -ItemType Directory -Path $root,$profileDir,$sessions | Out-Null
+          $old = 'Codex-Pulse-Setup-0.1.41-x64.exe'
+          $url = 'https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.41'
+          $oldFile = Join-Path $root $old
+          Invoke-WebRequest "$url/$old" -OutFile $oldFile
+          $checksum = (Invoke-RestMethod "$url/SHA256SUMS-v0.1.41.txt" | Select-String -Pattern ([regex]::Escape($old)) -AllMatches).Line
+          $expected = ($checksum -split "\r?\n" | Where-Object { $_ -match [regex]::Escape($old) } | Select-Object -First 1).Split(' ')[0]
+          if (!$expected -or (Get-FileHash $oldFile).Hash -ne $expected) { throw 'Old NSIS SHA256 mismatch' }
+          $prefs = Join-Path $profileDir 'pulse.json'
+          @{settings=@{language='en';sessionPath=$sessions}} | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 $prefs
+          $new = Get-ChildItem release -Filter '*Setup-0.1.42-x64.exe' | Select-Object -First 1
+          if (!$new -or !(Select-String '^version: 0\.1\.42$' release/latest.yml)) { throw 'Installer or manifest version missing' }
+          Get-FileHash $new.FullName
+          function Install-And-Launch($file,$version) {
+            $setup = Start-Process -FilePath $file -ArgumentList "/S /D=$install" -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "Installer exit $($setup.ExitCode)" }
+            $exe = Join-Path $install 'Codex Pulse.exe'
+            if ((Get-Item $exe).VersionInfo.ProductVersion -notlike "$version*") { throw 'Unexpected installed version' }
+            $app = Start-Process -FilePath $exe -ArgumentList "--user-data-dir=`"$profileDir`"" -PassThru
+            try { Start-Sleep 8; if ($app.HasExited) { throw 'Desktop app exited' } }
+            finally { if (!$app.HasExited) { Stop-Process -Id $app.Id } }
+            $settings = (Get-Content -Raw $prefs | ConvertFrom-Json).settings
+            if ($settings.language -ne 'en' -or $settings.sessionPath -ne $sessions) { throw 'Profile settings changed' }
+          }
+          Install-And-Launch $oldFile '0.1.41'
+          Install-And-Launch $new.FullName '0.1.42'
