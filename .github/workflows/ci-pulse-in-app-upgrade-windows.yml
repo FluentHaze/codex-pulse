@@ -2,7 +2,7 @@ name: Pulse Windows in-app upgrade verification
 on:
   push:
     branches: [ci/pulse-windows-native-update]
-    paths: ['.github/workflows/in-app-upgrade-windows.yml', 'scripts/ci-pulse-win-in-app-upgrade.cjs']
+    paths: ['.github/workflows/ci-pulse-in-app-upgrade-windows.yml', 'scripts/ci-pulse-win-in-app-upgrade.cjs']
 permissions:
   contents: read
   actions: read
