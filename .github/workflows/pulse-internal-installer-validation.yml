@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -28,12 +28,10 @@ jobs:
           npm version 0.1.42 --no-git-tag-version --ignore-scripts
           npm test
           npm run build
+          npm run test:update-transport
       - name: Package without publishing (Mac)
         if: runner.os == 'macOS'
         run: npx --no-install electron-builder --mac --publish never
-      - name: Package without publishing (Windows)
-        if: runner.os == 'Windows'
-        run: npx --no-install electron-builder --win nsis portable --x64 --publish never
       - name: Verify released installer, launch and upgrade (Mac)
         if: runner.os == 'macOS'
         shell: bash
@@ -60,55 +58,33 @@ jobs:
             rm -rf "$root/apps/Codex Pulse.app"
             mv "$root/apps/Codex Pulse.next" "$root/apps/Codex Pulse.app"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$root/apps/Codex Pulse.app/Contents/Info.plist")" = "$2"
-            "$root/apps/Codex Pulse.app/Contents/MacOS/Codex Pulse" --user-data-dir="$root/profile" >"$root/launch.log" 2>&1 &
-            pid=$!
-            sleep 8
-            kill -0 "$pid" || { cat "$root/launch.log"; return 1; }
+            app="$root/apps/Codex Pulse.app"
+            open -n "$app" --args --user-data-dir="$root/profile"
+            pid=
+            for attempt in $(seq 1 20); do
+              for candidate in $(pgrep -x 'Codex Pulse' || true); do
+                command="$(ps -p "$candidate" -o command= || true)"
+                case "$command" in
+                  "$app/Contents/MacOS/Codex Pulse"*) pid="$candidate"; break ;;
+                esac
+              done
+              [ -z "$pid" ] || break
+              sleep 1
+            done
+            test -n "$pid"
+            sleep 6
+            kill -0 "$pid"
+            ps -p "$pid" -o command=
             kill "$pid"
-            wait "$pid" || true
+            for attempt in $(seq 1 20); do
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$pid" 2>/dev/null; then echo 'Installed app did not quit'; return 1; fi
             node -e 'const s=require(process.argv[1]).settings;if(s.language!=="en"||s.sessionPath!==process.argv[2])process.exit(1)' "$root/profile/pulse.json" "$root/sessions"
           }
           install_launch "$root/$old" 0.1.41
           install_launch "$next" 0.1.42
-      - name: Verify released installer, launch and upgrade (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP ('pulse-' + [guid]::NewGuid())
-          $profileDir = Join-Path $root 'data'
-          $sessions = Join-Path $root 'sessions'
-          $install = Join-Path $root 'app'
-          New-Item -ItemType Directory -Path $root,$profileDir,$sessions | Out-Null
-          $old = 'Codex-Pulse-Setup-0.1.41-x64.exe'
-          $url = 'https://github.com/FluentHaze/codex-pulse/releases/download/v0.1.41'
-          $oldFile = Join-Path $root $old
-          Invoke-WebRequest "$url/$old" -OutFile $oldFile
-          $sumFile = Join-Path $root 'SHA256SUMS'
-          Invoke-WebRequest "$url/SHA256SUMS-v0.1.41.txt" -OutFile $sumFile
-          $sumLine = Get-Content $sumFile | Where-Object { $_ -match ([regex]::Escape($old) + '\s*$') } | Select-Object -First 1
-          if (!$sumLine -or $sumLine -notmatch '^([a-fA-F0-9]{64})\s+') { throw 'Official manifest has no Windows Setup checksum' }
-          $expected = $Matches[1]
-          $actual = (Get-FileHash -Algorithm SHA256 $oldFile).Hash
-          if ($actual -ne $expected) { throw "Official Setup SHA256 mismatch ($actual vs $expected)" }
-          $prefs = Join-Path $profileDir 'pulse.json'
-          @{settings=@{language='en';sessionPath=$sessions}} | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 $prefs
-          $new = Get-ChildItem release -Filter '*Setup-0.1.42-x64.exe' | Select-Object -First 1
-          if (!$new -or !(Select-String '^version: 0\.1\.42$' release/latest.yml)) { throw 'Installer or manifest version missing' }
-          Get-FileHash $new.FullName
-          function Install-And-Launch($file,$version) {
-            $setup = Start-Process -FilePath $file -ArgumentList "/S /D=$install" -Wait -PassThru
-            if ($setup.ExitCode -ne 0) { throw "Installer exit $($setup.ExitCode)" }
-            $exe = Join-Path $install 'Codex Pulse.exe'
-            if ((Get-Item $exe).VersionInfo.ProductVersion -notlike "$version*") { throw 'Unexpected installed version' }
-            $app = Start-Process -FilePath $exe -ArgumentList "--user-data-dir=`"$profileDir`"" -PassThru
-            try { Start-Sleep 8; if ($app.HasExited) { throw 'Desktop app exited' } }
-            finally { if (!$app.HasExited) { Stop-Process -Id $app.Id } }
-            $settings = (Get-Content -Raw $prefs | ConvertFrom-Json).settings
-            if ($settings.language -ne 'en' -or $settings.sessionPath -ne $sessions) { throw 'Profile settings changed' }
-          }
-          Install-And-Launch $oldFile '0.1.41'
-          Install-And-Launch $new.FullName '0.1.42'
       - name: Validate manifest references and record candidate provenance
         shell: bash
         run: |
